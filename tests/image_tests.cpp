@@ -105,6 +105,72 @@ void decoding(App& app) {
           "size calculation cannot overflow for extreme dimensions");
 }
 
+std::string encodeBase64(const std::string& data) {
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string encoded;
+    for (size_t i = 0; i < data.size(); i += 3) {
+        const unsigned a = static_cast<unsigned char>(data[i]);
+        const unsigned b = i + 1 < data.size() ? static_cast<unsigned char>(data[i + 1]) : 0;
+        const unsigned c = i + 2 < data.size() ? static_cast<unsigned char>(data[i + 2]) : 0;
+        encoded += alphabet[a >> 2];
+        encoded += alphabet[((a & 3) << 4) | (b >> 4)];
+        encoded += i + 1 < data.size() ? alphabet[((b & 15) << 2) | (c >> 6)] : '=';
+        encoded += i + 2 < data.size() ? alphabet[c & 63] : '=';
+    }
+    return encoded;
+}
+
+std::string fileDataUri(const char* type, const char* path) {
+    std::ifstream file(path, std::ios::binary);
+    const std::string data((std::istreambuf_iterator<char>(file)), {});
+    check(!data.empty(), "inline image source file is readable");
+    return std::string("data:image/") + type + ";base64," + encodeBase64(data);
+}
+
+void inlineDecoding(App& app) {
+    const std::string png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DQAAAEgQGALFXOsAAAAABJRU5ErkJggg==";
+    const std::string uri = "data:image/png;base64," + png;
+    DecodedImage decoded;
+    check(SUCCEEDED(decodeImageDataUri(app.wicFactory, uri, 8192, decoded)) &&
+          decoded.width == 1 && decoded.height == 1 && decoded.pixels.size() == 4 &&
+          decoded.pixels[2] == 128 && decoded.pixels[3] == 128,
+          "inline PNG decodes with premultiplied transparency");
+    check(SUCCEEDED(decodeImageDataUri(app.wicFactory, "DATA:IMAGE/PNG;BASE64," + png, 8192, decoded)),
+          "data scheme and media type are case insensitive");
+    check(SUCCEEDED(decodeImageDataUri(app.wicFactory,
+          "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+          8192, decoded)) && decoded.width == 1, "inline GIF decodes");
+    check(SUCCEEDED(decodeImageDataUri(app.wicFactory,
+          "data:image/bmp;base64,Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AA==",
+          8192, decoded)) && decoded.width == 1, "inline BMP decodes");
+    check(writeImage(app, L"image-cache-assets/inline.jpg", 4, 3, true), "write inline JPEG");
+    check(SUCCEEDED(decodeImageDataUri(app.wicFactory,
+          fileDataUri("jpeg", "image-cache-assets/inline.jpg"), 8192, decoded)) &&
+          decoded.width == 4 && decoded.height == 3, "inline JPEG decodes");
+    check(SUCCEEDED(decodeImageDataUri(app.wicFactory,
+          fileDataUri("jpeg", "image-cache-assets/large.jpg"), 1024, decoded)) &&
+          decoded.width <= 1024 && decoded.height <= 1024 &&
+          decoded.pixels.size() <= IMAGE_DECODE_MAX_PIXELS * 4,
+          "inline images use the existing bounded decoding");
+
+    const std::vector<std::string> invalid = {
+        "data:image/png;base64,", "data:image/png;base64,abc",
+        "data:image/png;base64,AAAA=AAA", "data:image/png;base64,AA=A",
+        "data:image/png;base64,AB==", "data:image/png;base64,AAA!",
+        "data:image/png;base64,AAAA", "data:image/svg+xml;base64," + png,
+        "data:image/jpeg;base64," + png, "data:image/png," + png,
+        fileDataUri("bmp", "image-cache-assets/oversized.bmp"),
+        "data:image/png;base64," + std::string(4 * ((IMAGE_DATA_MAX_BYTES + 2) / 3), 'A')
+    };
+    for (const auto& bad : invalid) {
+        check(FAILED(decodeImageDataUri(app.wicFactory, bad, 8192, decoded)) &&
+              decoded.pixels.empty() && decoded.width == 0,
+              "invalid or oversized inline image leaves no partial result");
+    }
+}
+
 App::ImageEntry bitmapEntry(App& app, UINT width, UINT height, float dpiValue = 96.0f) {
     App::ImageEntry entry;
     const auto props = D2D1::BitmapProperties(
@@ -199,6 +265,43 @@ void mixedLayout(App& app) {
     ensureLayoutComplete(app);
     check(app.layoutBitmaps.size() == 7, "images reload after target recreation");
     drawImages(app);
+}
+
+void inlineLayout(App& app) {
+    const std::string path = std::string(TINTA_SOURCE_DIR) + "/tests/fixtures/base64-images.md";
+    std::ifstream file(path, std::ios::binary);
+    const std::string source((std::istreambuf_iterator<char>(file)), {});
+    check(!source.empty(), "inline image fixture is readable");
+    app.clearLayoutCache();
+    app.releaseImageCache();
+    app.currentFile = path;
+    app.root = app.parser.parse(source).root;
+    app.readingWidthPct = 100;
+    app.contentScale = 1.0f;
+    app.height = 900;
+    for (int theme : {0, 5}) {
+        applyTheme(app, theme);
+        updateTextFormats(app);
+        for (int width : {1050, 650}) {
+            app.width = width;
+            layoutDocument(app);
+            ensureLayoutComplete(app);
+            check(app.layoutBitmaps.size() == 2, "inline PNG renders in paragraph and table");
+            check(app.tableRects.size() == 1 && app.codeBlocks.size() == 1 &&
+                  app.docText.find(L"Surrounding content survives.") != std::wstring::npos &&
+                  app.docText.find(L"Broken image") != std::wstring::npos,
+                  "mixed content and broken-image placeholder survive inline rendering");
+            if (app.layoutBitmaps.size() == 2)
+                check(app.layoutBitmaps[0].bitmap.Get() == app.layoutBitmaps[1].bitmap.Get(),
+                      "repeated inline images share a cached bitmap");
+            drawImages(app);
+        }
+    }
+    check(app.imageCacheBytes >= source.find(")", source.find("data:image/")) -
+          source.find("data:image/"), "inline cache accounts for its encoded key");
+    check(printDebugPages(app, L"inline-pages") > 0, "inline image document prints");
+    app.clearLayoutCache();
+    app.releaseImageCache();
 }
 
 // A page whose images are more than the cache holds keeps them all. Each
@@ -579,9 +682,11 @@ int runImageTests(const char* remoteBase) {
     if (!app.hwnd || !initD2D(app) || !createRenderTarget(app)) return 2;
     generateAssets(app);
     decoding(app);
+    inlineDecoding(app);
     ownership(app);
     mixedLayout(app);
     lightboxDismissal(app);
+    inlineLayout(app);
     encodedImagePaths(app);
     imagesPerDocument(app);
     networkPaths(app);
