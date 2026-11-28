@@ -558,7 +558,8 @@ struct App {
         bool failed = false;
         bool pending = false;  // remote image download in flight
         bool blocked = false;  // on another computer's share, left unopened
-        size_t bytes = 0;      // estimated decoded bitmap memory
+        size_t bytes = 0;      // estimated bitmap and inline key memory
+        size_t inlineKeyBytes = 0;
         unsigned long long lastUsed = 0;
         unsigned pass = 0;     // the layout pass that last asked for it; 0 for none
     };
@@ -585,7 +586,7 @@ struct App {
 
     void storeImageCacheEntry(const std::string& key, ImageEntry entry) {
         const auto pixels = entry.bitmap ? entry.bitmap->GetPixelSize() : D2D1_SIZE_U{};
-        entry.bytes = static_cast<size_t>(pixels.width) * pixels.height * 4;
+        entry.bytes = static_cast<size_t>(pixels.width) * pixels.height * 4 + entry.inlineKeyBytes;
         touchImageCacheEntry(entry);
 
         auto it = imageCache.find(key);

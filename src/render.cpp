@@ -3862,10 +3862,19 @@ static App::ImageEntry& getOrLoadImage(App& app, const std::string& src, bool fr
     // Remote images load on a worker thread — a synchronous download here
     // stalled layout for seconds per unreachable URL (#44)
     bool isUrl = (src.rfind("http://", 0) == 0 || src.rfind("https://", 0) == 0);
+    const bool isData = isImageDataUri(src);
+    if (isData && src.size() > IMAGE_DATA_URI_MAX_LENGTH) {
+        static App::ImageEntry tooLarge = [] {
+            App::ImageEntry entry;
+            entry.failed = true;
+            return entry;
+        }();
+        return tooLarge;
+    }
 
     std::wstring widePath;
     std::wstring folder;
-    if (!isUrl) {
+    if (!isUrl && !isData) {
         // Resolve relative to the current file's directory. Both strings are
         // UTF-8 and must be widened explicitly: a narrow filesystem::path
         // decodes through the ANSI codepage and mangles non-ASCII paths (#87)
@@ -3887,7 +3896,7 @@ static App::ImageEntry& getOrLoadImage(App& app, const std::string& src, bool fr
     // from, never another computer's share: Windows would sign in to that
     // server with the user's credentials. Decided before the cache, so a
     // file another document was allowed to open does not show here either.
-    if (fromDocument && !isUrl && !qmd::mayOpenFromDocument(widePath, folder)) {
+    if (fromDocument && !isUrl && !isData && !qmd::mayOpenFromDocument(widePath, folder)) {
         static App::ImageEntry blocked = [] {
             App::ImageEntry entry;
             entry.failed = true;
@@ -3899,7 +3908,7 @@ static App::ImageEntry& getOrLoadImage(App& app, const std::string& src, bool fr
 
     // A local image is cached as the file it resolves to: documents in two
     // folders that both show "shot.png" each get their own
-    const std::string key = isUrl ? src : wideToUtf8(widePath);
+    const std::string key = (isUrl || isData) ? src : wideToUtf8(widePath);
     auto it = app.imageCache.find(key);
     if (it != app.imageCache.end()) {
         app.touchImageCacheEntry(it->second);
@@ -3908,6 +3917,7 @@ static App::ImageEntry& getOrLoadImage(App& app, const std::string& src, bool fr
 
     App::ImageEntry entry;
     entry.failed = true;  // assume failure
+    if (isData) entry.inlineKeyBytes = key.size();
 
     if (!app.wicFactory || !app.renderTarget) {
         app.storeImageCacheEntry(key, std::move(entry));
@@ -3929,6 +3939,15 @@ static App::ImageEntry& getOrLoadImage(App& app, const std::string& src, bool fr
             failed.failed = true;
         }
         return app.imageCache[src];
+    }
+
+    if (isData) {
+        DecodedImage image;
+        if (SUCCEEDED(decodeImageDataUri(app.wicFactory, src,
+                app.renderTarget->GetMaximumBitmapSize(), image)))
+            createDecodedBitmap(app, image, entry);
+        app.storeImageCacheEntry(key, std::move(entry));
+        return app.imageCache[key];
     }
 
     // SVG renders through Direct2D's SVG document support instead of WIC

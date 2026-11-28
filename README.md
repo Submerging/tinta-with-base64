@@ -81,6 +81,7 @@ It's a viewer first: perfect as the double-click default for `.md` and `.mmd` fi
 - **Link peek** - Rest the pointer on a local `.md` or wiki link and the target appears fully rendered in a panel beside it, no tab opened
 - **Follows the file** - When another program changes the open file (an AI agent, a script, a second editor), the page shows the new text; an editor with nothing unsaved takes it too, the caret where it was and Ctrl+Z to take it back, and one with unsaved changes asks: Reload or Keep mine
 - **Image lightbox** - Click any inline image to view it full size: wheel zooms, drag pans, Esc closes
+- **Base64 images** - Markdown images using `data:image/png;base64,...` (also JPEG, GIF and BMP) render in the reader, with an 8 MiB limit on decoded image data. SVG data URLs and inline images in DOCX export are not supported.
 - **Other computers' shares stay closed** - An image or file link on another computer's share (`\\server\share\...`) opens only in a document from that same server; anywhere else the image shows a note instead, since opening the share would sign in to it with your Windows credentials. A share mapped to a drive letter opens like any local folder
 - **Copy tables as TSV** - Hover a table for a copy button that pastes into Excel or Sheets as a real grid
 - **Copy diagrams as images** - Hover a diagram for an Image button that puts a crisp 2x PNG on the clipboard
